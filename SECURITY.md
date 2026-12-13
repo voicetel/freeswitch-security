@@ -33,6 +33,8 @@ FreeSWITCH Event Socket. Deployment hardening expectations:
 - Keep the pprof diagnostics listener disabled or loopback-only (the default)
 - Restrict the ESL allowed-command list to read-only commands
 - Keep the ESL CVE guard enabled (`security.cve.protection_enabled`) so
-  CVE-2026-116779 / CVE-2026-116786 exploit attempts ban their endpoints —
-  it is a compensating control, not a substitute for upgrading FreeSWITCH
+  CVE-2026-116779 / CVE-2026-116786 / CVE-2026-116572 / CVE-2026-116573
+  exploit attempts ban their endpoints — it is a compensating control, not
+  a substitute for upgrading FreeSWITCH (>= 1.11.4) and applying the
+  CVE-2026-119293 RTP channel-variable settings
 - Run with the least privilege required to manage the configured iptables chain

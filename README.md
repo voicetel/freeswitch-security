@@ -468,21 +468,34 @@ chanDaemon for fleet-wide visibility and unban fan-out.
 
 | CVE | Signature | Action |
 |-----|-----------|--------|
-| **CVE-2026-116779** (9.8, CISA KEV, exploited) | `MESSAGE` event whose To user selects the `api` chat proto (`api+…`, case-insensitive) — routes the rest of the To user into `switch_api_execute()` | Ban `from_sip_ip` immediately |
+| **CVE-2026-116779** (9.8, CISA KEV, exploited) | `MESSAGE` event whose To user selects the `api` chat proto (`api+…`, case-insensitive) — routes the rest of the To user into `switch_api_execute()` | Ban the source IP (`from_sip_ip`, with fallbacks for other chat transports) immediately |
 | **CVE-2026-116786** (8.8) | `CHANNEL_CREATE` with an injected `execute_on_originate=system` / `api_hangup_hook=system` (raw `sip_invite_params` block or applied variable) | Ban the leg's network IP and `uuid_kill` the channel |
+| **CVE-2026-116573** (7.5) / **CVE-2026-116572** (6.5) | `CHANNEL_CREATE` whose SIP To-user or Contact value exceeds 480 bytes — the 512-byte stack buffers on the dialog-event path these fields overflow into are never legitimately approached | Ban the INVITE source and `uuid_kill` the channel (this also kills the follow-up SUBSCRIBE the overflow requires) |
+
+The MESSAGE signature also covers the **verto** variant (1.11.3 gated `enable-chat-api-proto` in mod_verto too) and, once 1.11.4's `enable-info-api-request` ships in your FreeSWITCH, the **SIP INFO** variant of the same API-command class: the ban applies to any chat-transport MESSAGE event carrying the `api+` selector, whatever header the source IP arrives in.
 
 On every (re)connect the daemon also fingerprints the FreeSWITCH release via
 the `version` API and reports it — plus the tracked CVEs the release is still
 vulnerable to — in `GET /security/esl` (`freeswitchVersion`,
-`freeswitchVulnerableTo`) and the log. Bans are counted in
-`GET /security/stats` as `cveBlocks`.
+`freeswitchVulnerableTo`, `cveProtectionEnabled`). The tracked set now spans
+the October/November 2026 batches (CVE-2026-115928, -116567…-116574,
+-116780…-116790, -119292), the June 2026 verto/cJSON batch
+(CVE-2026-49840/-49841/-49842/-49843/-49847/-49848), and the earlier
+PUBLISH/XML/STUN fixes (CVE-2026-45771, -49472, -49475). Advisories whose
+remediation needs configuration *on top of* the patched version are surfaced
+separately as `freeswitchCVENeedsConfig` — currently **CVE-2026-119293**
+(RTP Bleed/Inject, CVSS 4.0 9.3: set
+`rtp_auto_adjustment_wait_for_advertised_ms` and
+`rtp_packet_not_advertised_reject_threshold`; both default to 0 even on
+1.11.4). Bans are counted in `GET /security/stats` as `cveBlocks`.
 
 This is a compensating control, not the fix: an ESL event fires after the
 offending request already reached FreeSWITCH, so it cannot undo the first
 packet of a chain. It exists to ban the endpoint before the follow-up
 messages land, propagate the ban fleet-wide, and make attempts visible.
-**Upgrade FreeSWITCH to >= 1.11.3** (which closes CVE-2026-116779,
--116572/-116573/-116783/-116784/-116785/-116786/-116790) and keep
+**Upgrade FreeSWITCH to >= 1.11.4** (the current release: it closes
+CVE-2026-116779, the October batch, the RTP pair, and adds the
+`enable-info-api-request` gate for SIP INFO) and keep
 `enable-chat-api-proto` off on every Sofia profile; see
 [esl.md](esl.md) for the full security model.
 

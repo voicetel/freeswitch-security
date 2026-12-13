@@ -504,6 +504,9 @@ paths:
                 cveProtectionEnabled: true
                 freeswitchVersion: "1.11.2"
                 freeswitchVulnerableTo: ["CVE-2026-116779"]
+                freeswitchCVENeedsConfig:
+                  - id: "CVE-2026-119293"
+                    note: "set rtp_auto_adjustment_wait_for_advertised_ms and rtp_packet_not_advertised_reject_threshold"
 
   /security/esl/log-level:
     post:
@@ -985,6 +988,14 @@ components:
         cveProtectionEnabled: { type: boolean, example: true, description: "ESL CVE guard on" }
         freeswitchVersion: { type: string, example: "1.11.2", description: "FreeSWITCH release fingerprint (empty when unknown)" }
         freeswitchVulnerableTo: { type: array, items: { type: string }, example: ["CVE-2026-116779"], description: "tracked CVEs the running FreeSWITCH release is vulnerable to" }
+        freeswitchCVENeedsConfig:
+          type: array
+          items:
+            type: object
+            properties:
+              id: { type: string, example: "CVE-2026-119293", description: "advisory ID" }
+              note: { type: string, example: "set rtp_auto_adjustment_wait_for_advertised_ms and rtp_packet_not_advertised_reject_threshold", description: "remediation required on top of the version" }
+          description: "advisories whose remediation requires configuration on top of the patched version"
 
     LogLevelRequest:
       type: object

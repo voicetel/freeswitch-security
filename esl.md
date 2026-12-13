@@ -269,15 +269,32 @@ an exploit chain can be the one that executes code.
 
 | Signature | Event | What is banned |
 |-----------|-------|----------------|
-| CVE-2026-116779: To user with the literal `api+` prefix (case-insensitive) | `MESSAGE` | the SIP peer (`from_sip_ip`) |
+| CVE-2026-116779: To user with the literal `api+` prefix (case-insensitive) | `MESSAGE` | the chat peer (SIP `from_sip_ip`, falling back to the other source-IP headers other chat transports stamp) |
 | CVE-2026-116786: applied `execute_on_originate` starting with `system`, or a raw `sip_invite_params` block containing `execute_on_originate=system` / `api_hangup_hook=system` | `CHANNEL_CREATE` | the leg's network IP; the channel is also `uuid_kill`ed |
+| CVE-2026-116573 / CVE-2026-116572: SIP To-user or Contact value longer than 480 bytes (the 512-byte stack buffers these fields overflow into on the dialog-event path) | `CHANNEL_CREATE` | the INVITE source; the channel is also `uuid_kill`ed, killing the follow-up SUBSCRIBE the overflow requires |
+
+The MESSAGE signature applies to any chat transport: it also covers the
+verto variant (1.11.3 added the same `enable-chat-api-proto` gate to
+mod_verto) and the SIP INFO variant of the API-command class (1.11.4 adds
+`enable-info-api-request` to gate it). The version fingerprint tracks the
+full advisory history: the October/November 2026 batches (CVE-2026-115928,
+-116567…-116574, -116780…-116790, -119292, plus -116779 fixed in 1.11.3),
+the June 2026 verto/cJSON batch (CVE-2026-49840/-49841/-49842/-49843/
+-49847/-49848, fixed 1.11.1), and the earlier PUBLISH-XXE / libexpat / STUN
+fixes (CVE-2026-45771, -49472, -49475, fixed 1.11.0). Advisories whose
+remediation needs configuration on top of the version — currently
+CVE-2026-119293 (RTP Bleed/Inject): set
+`rtp_auto_adjustment_wait_for_advertised_ms` and
+`rtp_packet_not_advertised_reject_threshold`, both defaulting to 0 even on
+1.11.4 — are reported in `/security/esl` as `freeswitchCVENeedsConfig`.
 
 Whitelisted and trusted-network IPs are never banned; repeat attempts are
 no-ops; every ban is mirrored to chanDaemon (when reporting is enabled) and
 counted as `cveBlocks` in `/security/stats`. On every connect the daemon
 fingerprints the FreeSWITCH release (`api version`) and exposes it — with the
 tracked CVEs it is still vulnerable to — via `/security/esl`
-(`freeswitchVersion`, `freeswitchVulnerableTo`, `cveProtectionEnabled`).
+(`freeswitchVersion`, `freeswitchVulnerableTo`, `freeswitchCVENeedsConfig`,
+`cveProtectionEnabled`).
 
 Configuration (`security.cve`):
 
@@ -294,9 +311,13 @@ chain — it bans the endpoint before the follow-up messages land. For
 CVE-2026-116786 the ban applies to the leg carrying the markers (for the
 off-box transfer case that is the transfer target's endpoint, which the
 attacker controls); the REFER sender itself is a registered account and is
-best contained by upgrading. Upgrading FreeSWITCH to >= 1.11.3 and keeping
-`enable-chat-api-proto` disabled on every Sofia profile is the required
-remediation; this guard is the compensating control in front of it.
+best contained by upgrading. The over-long-header detector (116572/116573)
+is a length heuristic, not a parse of the vulnerable copy: it bans INVITEs
+whose To-user or Contact approaches the fixed buffer size, which legitimate
+endpoints never do. Upgrading FreeSWITCH to >= 1.11.4, keeping
+`enable-chat-api-proto` disabled on every Sofia profile, and applying the
+CVE-2026-119293 RTP channel-variable settings are the required remediation;
+this guard is the compensating control in front of it.
 
 ### Command Validation Process
 
@@ -503,7 +524,13 @@ curl -s http://127.0.0.1:8088/security/esl | jq '.'
   "modSMSProtectionActive": true,
   "cveProtectionEnabled": true,
   "freeswitchVersion": "1.11.2",
-  "freeswitchVulnerableTo": ["CVE-2026-116779"]
+  "freeswitchVulnerableTo": ["CVE-2026-116779"],
+  "freeswitchCVENeedsConfig": [
+    {
+      "id": "CVE-2026-119293",
+      "note": "RTP Bleed/Inject (CVSS 4.0 9.3): on >= 1.11.2 the fix is opt-in — set rtp_auto_adjustment_wait_for_advertised_ms and rtp_packet_not_advertised_reject_threshold (both default to 0)"
+    }
+  ]
 }
 ```
 

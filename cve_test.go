@@ -13,6 +13,7 @@ const (
 	testCVEAttackerIP    = "203.0.113.200"
 	testCVEAttackerUser  = "attacker"
 	testCVEExploitToUser = "api+system%20id"
+	testCVEProbeToUser   = "api+version"
 	testCVESystemCmd     = "system id"
 
 	// cveVersionOutput is the shape the `version` API returns.
@@ -71,6 +72,21 @@ func TestVulnerableCVEsForVersion(t *testing.T) {
 			name:  "1.10.x is vulnerable to everything",
 			major: 1, minor: 10, patch: 12,
 			wantHas: cve116779ID, wantHasNot: "",
+		},
+		{
+			name:  "1.10.12 has the PUBLISH XXE",
+			major: 1, minor: 10, patch: 12,
+			wantHas: "CVE-2026-45771", wantHasNot: "",
+		},
+		{
+			name:  "1.11.0 has the verto batch but not the 1.11.0 fixes",
+			major: 1, minor: 11, patch: 0,
+			wantHas: "CVE-2026-49848", wantHasNot: "CVE-2026-45771",
+		},
+		{
+			name:  "1.11.1 has the RTP pair but not the verto batch",
+			major: 1, minor: 11, patch: 1,
+			wantHas: "CVE-2026-119292", wantHasNot: "CVE-2026-49848",
 		},
 		{
 			name:  "1.11.2 still has the MESSAGE RCE",
@@ -143,7 +159,7 @@ func TestCVE116779MessageMatch(t *testing.T) {
 		{
 			name: "lowercase keys are canonicalized on the wire (never seen)",
 			headers: map[string]string{
-				"to_user":     "api+version",
+				"to_user":     testCVEProbeToUser,
 				"from_sip_ip": testCVEAttackerIP,
 			},
 			wantOK: false,
@@ -155,6 +171,22 @@ func TestCVE116779MessageMatch(t *testing.T) {
 				hdrMESSAGEFromSIPIP: testCVEAttackerIP,
 			},
 			wantOK: false,
+		},
+		{
+			name: "source ip under a non-SIP transport header",
+			headers: map[string]string{
+				hdrMESSAGEToUser: testCVEProbeToUser,
+				"Network-Ip":     testCVEAttackerIP,
+			},
+			wantOK: true, wantIP: testCVEAttackerIP,
+		},
+		{
+			name: "source ip under the channel-variable header",
+			headers: map[string]string{
+				hdrMESSAGEToUser: testCVEProbeToUser,
+				hdrVarNetworkIP:  testCVEAttackerIP,
+			},
+			wantOK: true, wantIP: testCVEAttackerIP,
 		},
 		{
 			name: "api user without plus",
@@ -192,6 +224,76 @@ func TestCVE116779MessageMatch(t *testing.T) {
 
 			if ip != tc.wantIP || user != tc.wantUser {
 				t.Errorf("(ip, user) = (%q, %q), want (%q, %q)", ip, user, tc.wantIP, tc.wantUser)
+			}
+		})
+	}
+}
+
+func TestCVEOverlongSIPHeaderMatch(t *testing.T) {
+	t.Parallel()
+
+	long := strings.Repeat("a", cveOverlongHeaderLimit+1)
+
+	cases := []struct {
+		name    string
+		headers map[string]string
+		wantOK  bool
+		wantCVE string
+		wantIP  string
+	}{
+		{
+			name: "over-long To-user",
+			headers: map[string]string{
+				hdrVarSIPToUser: long,
+				hdrVarNetworkIP: testCVEAttackerIP,
+				hdrVarFromUser:  testCVEAttackerUser,
+			},
+			wantOK: true, wantCVE: cve116573ID, wantIP: testCVEAttackerIP,
+		},
+		{
+			name: "over-long Contact display-name",
+			headers: map[string]string{
+				hdrVarSIPContact: long,
+				hdrVarNetworkIP:  testCVEAttackerIP,
+			},
+			wantOK: true, wantCVE: cve116572ID, wantIP: testCVEAttackerIP,
+		},
+		{
+			name: "long but below the floor",
+			headers: map[string]string{
+				hdrVarSIPToUser: strings.Repeat("b", cveOverlongHeaderLimit),
+				hdrVarNetworkIP: testCVEAttackerIP,
+			},
+			wantOK: false,
+		},
+		{
+			name: "normal headers",
+			headers: map[string]string{
+				hdrVarSIPToUser: testUserAlice,
+				hdrVarNetworkIP: testCVEAttackerIP,
+			},
+			wantOK: false,
+		},
+		{
+			name: "overlong but missing source ip",
+			headers: map[string]string{
+				hdrVarSIPToUser: long,
+			},
+			wantOK: false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			ip, _, cveID, ok := cveOverlongSIPHeaderMatch(makeEvent(tc.headers))
+			if ok != tc.wantOK {
+				t.Errorf("ok = %v, want %v", ok, tc.wantOK)
+			}
+
+			if ip != tc.wantIP || cveID != tc.wantCVE {
+				t.Errorf("(ip, cve) = (%q, %q), want (%q, %q)", ip, cveID, tc.wantIP, tc.wantCVE)
 			}
 		})
 	}
@@ -475,6 +577,42 @@ func TestCVEChannelCreateGuard_IgnoresCleanChannels(t *testing.T) {
 	}
 }
 
+// TestCVEChannelCreateGuard_OverlongHeader runs the CVE-2026-116573 detector
+// end-to-end: an INVITE with a To-user approaching the 512-byte overflow
+// buffer bans the source and kills the channel before the follow-up
+// SUBSCRIBE of the exploit sequence can arrive.
+func TestCVEChannelCreateGuard_OverlongHeader(t *testing.T) {
+	t.Parallel()
+
+	srv := newFakeESL(t)
+	em := newServerESLManager(t, srv, 1, 16)
+
+	if !waitFor(em.IsConnected) {
+		t.Fatal("manager never connected")
+	}
+
+	srv.sendEvent(map[string]string{
+		hdrEventName:    eventNameChannelCreate,
+		hdrVarNetworkIP: "203.0.113.222",
+		hdrVarFromUser:  testSpammer,
+		hdrVarSIPToUser: strings.Repeat("x", cveOverlongHeaderLimit+1),
+		hdrUniqueID:     "uuid-cve-3",
+	})
+
+	if !waitFor(func() bool { return srv.commandSeen("uuid_kill uuid-cve-3") }) {
+		t.Error("expected the overlong-header channel to be killed via uuid_kill")
+	}
+
+	if !waitFor(func() bool { return em.securityManager.IsIPBlacklisted("203.0.113.222") }) {
+		t.Error("expected the overlong-header source IP to be blacklisted")
+	}
+
+	entry, ok := em.securityManager.GetBlacklistEntry("203.0.113.222")
+	if !ok || !strings.Contains(entry.Reason, cve116573ID) {
+		t.Errorf("ban reason = %q, want it to cite %s", entry.Reason, cve116573ID)
+	}
+}
+
 // TestESLManager_VersionCheck runs the connect-time version fingerprint
 // against a fake server that answers `api version` with a 1.11.2 release.
 func TestESLManager_VersionCheck(t *testing.T) {
@@ -506,6 +644,15 @@ func TestESLManager_VersionCheck(t *testing.T) {
 
 	if stats["cveProtectionEnabled"] != true {
 		t.Error("cveProtectionEnabled must be reported in ESL stats")
+	}
+
+	needsConfig, ok := stats["freeswitchCVENeedsConfig"].([]cveConfigAdvisory)
+	if !ok || len(needsConfig) == 0 {
+		t.Fatalf("freeswitchCVENeedsConfig missing or empty: %#v", stats["freeswitchCVENeedsConfig"])
+	}
+
+	if needsConfig[0].ID != "CVE-2026-119293" || !strings.Contains(needsConfig[0].Note, "rtp_auto_adjustment_wait_for_advertised_ms") {
+		t.Errorf("unexpected config-dependent advisory: %+v", needsConfig[0])
 	}
 }
 
@@ -649,6 +796,25 @@ func BenchmarkCVEChannelCreateMatch_Exploit(b *testing.B) {
 	for range b.N {
 		ip, user, ok := cve116786ChannelCreateMatch(ev)
 		sinkString, sinkString, sinkBool = ip, user, ok
+	}
+}
+
+// BenchmarkCVEOverlongHeaderMatch_Clean measures the CVE-2026-116572/-116573
+// length check on an ordinary CHANNEL_CREATE (no marker): two map lookups
+// and two length comparisons.
+func BenchmarkCVEOverlongHeaderMatch_Clean(b *testing.B) {
+	ev := makeEvent(map[string]string{
+		hdrVarSIPToUser:  testUserAlice,
+		hdrVarSIPContact: "sip:alice@198.51.100.1",
+		hdrVarNetworkIP:  testCVEAttackerIP,
+	})
+
+	b.ReportAllocs()
+	b.ResetTimer()
+
+	for range b.N {
+		ip, user, cveID, ok := cveOverlongSIPHeaderMatch(ev)
+		sinkString, sinkString, sinkString, sinkBool = ip, user, cveID, ok
 	}
 }
 

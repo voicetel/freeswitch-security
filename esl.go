@@ -429,6 +429,8 @@ func (w *EventWorker) extractFailedRegistrationData(ev *eventsocket.Event, pe *P
 func (w *EventWorker) extractWrongCallStateData(ev *eventsocket.Event, pe *ProcessedEvent) {
 	pe.IPAddress = ev.Get("Network_Ip")
 	pe.UserID = ev.Get("From_User")
+	pe.Domain = firstNonEmpty(ev, "Variable_sip_from_host", "Variable_sip_to_host",
+		"variable_domain_name", "Variable_domain_name", "From-Host", "To-Host", "Realm")
 }
 
 func (w *EventWorker) extractChannelCreateData(ev *eventsocket.Event, pe *ProcessedEvent) {
@@ -560,10 +562,10 @@ func (w *EventWorker) handleWrongCallState(pe *ProcessedEvent) {
 	}
 
 	if w.logger.enabled(LogLevelInfo) {
-		w.logger.Info("Worker #%d: wrong call state from %s for %s", w.id, pe.IPAddress, pe.UserID)
+		w.logger.Info("Worker #%d: wrong call state from %s for %s@%s", w.id, pe.IPAddress, pe.UserID, pe.Domain)
 	}
 
-	w.manager.securityManager.ProcessWrongCallState(pe.IPAddress, pe.UserID)
+	w.manager.securityManager.ProcessWrongCallState(pe.IPAddress, pe.UserID, pe.Domain)
 }
 
 func (w *EventWorker) handleChannelCreate(pe *ProcessedEvent) {

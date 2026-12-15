@@ -289,8 +289,8 @@ func TestSecurityManager_ReportsWrongStateBan(t *testing.T) {
 
 	const ip = "203.0.113.77"
 
-	sm.ProcessWrongCallState(ip, "2017309999")
-	sm.ProcessWrongCallState(ip, "2017309999")
+	sm.ProcessWrongCallState(ip, "2017309999", "")
+	sm.ProcessWrongCallState(ip, "2017309999", "")
 
 	select {
 	case got := <-ch:

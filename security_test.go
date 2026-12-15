@@ -353,7 +353,7 @@ func TestProcessWrongCallState_AutoBlacklists(t *testing.T) {
 
 	const ip = "203.0.113.40"
 	for i := range sm.cfg.MaxWrongCallStates {
-		sm.ProcessWrongCallState(ip, fmt.Sprintf("u%d", i))
+		sm.ProcessWrongCallState(ip, fmt.Sprintf("u%d", i), "")
 	}
 
 	if !waitFor(func() bool { return sm.IsIPBlacklisted(ip) }) {
@@ -633,7 +633,7 @@ func TestSnapshotGetters(t *testing.T) {
 	}
 
 	sm.ProcessFailedRegistration("203.0.113.97", "u", "d")
-	sm.ProcessWrongCallState("203.0.113.98", "u")
+	sm.ProcessWrongCallState("203.0.113.98", "u", "")
 
 	if !waitFor(func() bool {
 		return len(sm.GetFailedAttempts()) > 0 && len(sm.GetWrongCallStates()) > 0
@@ -1123,7 +1123,7 @@ func BenchmarkProcessWrongCallState(b *testing.B) {
 	b.ResetTimer()
 
 	for range b.N {
-		sm.ProcessWrongCallState("203.0.113.201", "u")
+		sm.ProcessWrongCallState("203.0.113.201", "u", "")
 	}
 }
 
@@ -1329,7 +1329,7 @@ func TestQueueFullDropsAreNonBlocking(t *testing.T) {
 
 		sm.AddToBlacklistAsync("203.0.113.113", "drop me", false)
 		sm.ProcessFailedRegistration("203.0.113.113", "u", "d")
-		sm.ProcessWrongCallState("203.0.113.113", "u")
+		sm.ProcessWrongCallState("203.0.113.113", "u", "")
 		sm.enqueueBlacklist([]BlacklistRequest{{IP: "203.0.113.113", Reason: "drop"}})
 	}()
 
@@ -1535,7 +1535,7 @@ func TestBatchSizeFlush(t *testing.T) {
 	// Failed-attempt and wrong-state queues (batch size 64).
 	for i := range 200 {
 		sm.ProcessFailedRegistration(fmt.Sprintf("192.0.2.%d", i%250), "u", "d")
-		sm.ProcessWrongCallState(fmt.Sprintf("192.0.2.%d", i%250), "u")
+		sm.ProcessWrongCallState(fmt.Sprintf("192.0.2.%d", i%250), "u", "")
 	}
 
 	if !waitFor(func() bool {
@@ -1588,7 +1588,7 @@ func TestProcessFailedRegistration_WhitelistedSkipped(t *testing.T) {
 	}
 
 	sm.ProcessFailedRegistration(ip, "u", "d")
-	sm.ProcessWrongCallState(ip, "u")
+	sm.ProcessWrongCallState(ip, "u", "")
 
 	time.Sleep(200 * time.Millisecond) // allow batches to flush
 
@@ -1605,7 +1605,7 @@ func TestProcessWrongCallState_InvalidIPSkipped(t *testing.T) {
 	t.Parallel()
 	sm := newTestSecurityManager(t)
 
-	sm.ProcessWrongCallState(testInvalidIP, "u")
+	sm.ProcessWrongCallState(testInvalidIP, "u", "")
 
 	time.Sleep(200 * time.Millisecond)
 
@@ -1845,5 +1845,104 @@ func TestBatchBlockIPs_PermanentAndError(t *testing.T) {
 
 	if !waitFor(func() bool { return sm.IsIPBlacklisted("203.0.113.251") }) {
 		t.Error("blacklist bookkeeping must succeed even when the ipset add fails")
+	}
+}
+
+func TestAccountFromDomain(t *testing.T) {
+	t.Parallel()
+
+	for domain, want := range map[string]string{
+		"7361376040.pbx.e4sip.com":    "7361376040",
+		"1155421517.pbx.voicetel.com": "1155421517",
+		"sbcc.pbx.rps-dc.com":         "",
+		"www.pbx.voicetel.com":        "",
+		"123456789.pbx.e4sip.com":     "",
+		"12345678901.pbx.e4sip.com":   "",
+		"pbx.e4sip.com":               "",
+		"":                            "",
+	} {
+		if got := accountFromDomain(domain); got != want {
+			t.Errorf("accountFromDomain(%q) = %q, want %q", domain, got, want)
+		}
+	}
+}
+
+func TestDomainSuffix(t *testing.T) {
+	t.Parallel()
+
+	for domain, want := range map[string]string{
+		"7361376040.pbx.e4sip.com":     " on 7361376040.pbx.e4sip.com (account 7361376040)",
+		"sbcc.pbx.rps-dc.com":          " on sbcc.pbx.rps-dc.com",
+		"":                             "",
+		"  7361376040.pbx.e4sip.com  ": " on 7361376040.pbx.e4sip.com (account 7361376040)",
+	} {
+		if got := domainSuffix(domain); got != want {
+			t.Errorf("domainSuffix(%q) = %q, want %q", domain, got, want)
+		}
+	}
+}
+
+// The ban reason must name the tenant domain and its account, so the ops
+// notice a FusionPBX ban produces says which customer's PBX it concerns.
+func TestProcessWrongCallState_ReasonNamesDomainAndAccount(t *testing.T) {
+	t.Parallel()
+	sm := newTestSecurityManager(t)
+	sm.cfg.AutoBlockEnabled = true
+
+	const ip = "203.0.113.41"
+	for range sm.cfg.MaxWrongCallStates {
+		sm.ProcessWrongCallState(ip, "220", "7361376040.pbx.e4sip.com")
+	}
+
+	if !waitFor(func() bool { return sm.IsIPBlacklisted(ip) }) {
+		t.Fatal("expected blacklist after max wrong call states")
+	}
+
+	sm.mu.RLock()
+	entry, ok := sm.blacklist[ip]
+	sm.mu.RUnlock()
+
+	if !ok {
+		t.Fatal("blacklist entry missing")
+	}
+
+	wantDomain := strings.Contains(entry.Reason, "7361376040.pbx.e4sip.com") &&
+		strings.Contains(entry.Reason, "account 7361376040")
+	if !wantDomain {
+		t.Errorf("reason %q must name the domain and its account", entry.Reason)
+	}
+
+	wantExt := strings.Contains(entry.Reason, "220")
+	if !wantExt {
+		t.Errorf("reason %q must name the extension", entry.Reason)
+	}
+}
+
+// A failed registration from an untrusted domain names the domain and its
+// account in the reason (the same reason reaches the ops notice).
+func TestProcessFailedRegistration_ReasonNamesDomainAndAccount(t *testing.T) {
+	t.Parallel()
+	sm := newTestSecurityManager(t)
+	sm.untrustedPatterns["7361376040.pbx.e4sip.com"] = struct{}{}
+
+	const ip = "203.0.113.233"
+
+	sm.ProcessFailedRegistration(ip, "100", "7361376040.pbx.e4sip.com")
+
+	blacklisted := waitFor(func() bool { return sm.IsIPBlacklisted(ip) })
+	if !blacklisted {
+		t.Fatal("expected blacklist from untrusted-domain failure")
+	}
+
+	// The wait ended; read the entry under the manager lock.
+	sm.mu.RLock()
+	entry := sm.blacklist[ip]
+	sm.mu.RUnlock()
+
+	// The reason must name the untrusted domain and, from its label, the account.
+	want := `Failed registration from untrusted domain ` +
+		`"7361376040.pbx.e4sip.com" on 7361376040.pbx.e4sip.com (account 7361376040)`
+	if entry.Reason != want {
+		t.Errorf("reason = %q, want %q", entry.Reason, want)
 	}
 }

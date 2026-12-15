@@ -352,7 +352,7 @@ func (rm *RateManager) applyRateWindow(ip, userID, domain string, isCall bool, n
 	logger.Info("%s rate limit exceeded for IP %s: %d in %s", bucketID, ip, currentCount, window)
 
 	if rm.cfg.AutoBlockOnExceed {
-		reason := fmt.Sprintf("%s rate limit exceeded (%d in %s)", bucketID, currentCount, window)
+		reason := fmt.Sprintf("%s rate limit exceeded (%d in %s) for %s%s", bucketID, currentCount, window, userID, domainSuffix(domain))
 		rm.securityManager.AddToBlacklistAsync(ip, reason, false)
 	}
 

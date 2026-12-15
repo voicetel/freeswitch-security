@@ -38,7 +38,7 @@ Content-Type: application/json
 | Field | Meaning |
 |-------|---------|
 | `ip` | The IPv4 address that was blocked. |
-| `reason` | The auto-block reason (failed registrations, wrong call states, untrusted domain, or a manual block). |
+| `reason` | The auto-block reason (failed registrations, wrong call states, untrusted domain, or a manual block). Ban reasons from the security detectors name the tenant the event came from — "… for 220 on 7361376040.pbx.e4sip.com (account 7361376040)" — so the ops notice says which FusionPBX domain and account is concerned. The account is read from the domain's own label (a 10-digit prefix); a domain without one names no account. Customer tickets are not opened on the strength of this: the domain is event-supplied context for the operator, not authentication. |
 | `ttl` | Ban lifetime in **seconds**; `0` for a permanent ban, letting chanDaemon apply its 24-hour sticky floor. |
 | `blocker` | This node's own base URL (`security.chandaemon.blocker_url`); chanDaemon pushes unbans back here. |
 | `service` | Sending-daemon identity (D40), `security.chandaemon.service_name`. |

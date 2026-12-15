@@ -6,6 +6,7 @@ import (
 	"maps"
 	"net/netip"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -207,6 +208,7 @@ type FailedAttemptRequest struct {
 type WrongStateRequest struct {
 	IP     string
 	UserID string
+	Domain string
 }
 
 // BatchWhitelistRequest is used for batch whitelist operations.
@@ -538,10 +540,12 @@ func (sm *SecurityManager) ProcessFailedRegistration(ip, userID, domain string) 
 	}
 }
 
-// ProcessWrongCallState enqueues a wrong call state for tracking.
-func (sm *SecurityManager) ProcessWrongCallState(ip, userID string) {
+// ProcessWrongCallState enqueues a wrong call state for tracking. domain is
+// the SIP domain the channel belongs to; it reaches the ban reason so the
+// ops notice names the tenant the event came from.
+func (sm *SecurityManager) ProcessWrongCallState(ip, userID, domain string) {
 	select {
-	case sm.wrongStateQueue <- WrongStateRequest{IP: ip, UserID: userID}:
+	case sm.wrongStateQueue <- WrongStateRequest{IP: ip, UserID: userID, Domain: domain}:
 	default:
 		GetLogger().Error("Wrong-state queue full, dropping event for IP %s", ip)
 	}
@@ -687,11 +691,43 @@ func (sm *SecurityManager) CheckUntrustedCallAt(ip, fromUser, domain string, now
 
 	sm.enqueueBlacklist([]BlacklistRequest{{
 		IP:       ip,
-		Reason:   fmt.Sprintf("Call from untrusted domain %q", domain),
+		Reason:   fmt.Sprintf("Call from untrusted domain %q%s", domain, domainSuffix(domain)),
 		FromUser: reportableUser(fromUser),
 	}})
 
 	return true
+}
+
+// accountFromDomain returns the 10-digit VoiceTel account a FusionPBX-style
+// tenant domain maps to: the label before the first dot
+// ("7361376040.pbx.e4sip.com" -> "7361376040"). It returns "" for any other
+// shape, so the account is only ever named when the domain itself says it.
+func accountFromDomain(domain string) string {
+	label, _, _ := strings.Cut(domain, ".")
+	if len(label) == 10 && !strings.ContainsFunc(label, func(r rune) bool { return r < '0' || r > '9' }) {
+		return label
+	}
+
+	return ""
+}
+
+// domainSuffix renders the tenant context for a ban reason, so the ops notice
+// (chanDaemon Slack) says which domain and account the event belonged to:
+// " on 7361376040.pbx.e4sip.com (account 7361376040)". Empty for "" (the
+// domain was not known); a domain without an embedded account adds nothing
+// rather than a guess. The domain comes from the SIP event, so it is context
+// for the operator, never authentication.
+func domainSuffix(domain string) string {
+	domain = strings.TrimSpace(domain)
+	if domain == "" {
+		return ""
+	}
+
+	if account := accountFromDomain(domain); account != "" {
+		return " on " + domain + " (account " + account + ")"
+	}
+
+	return " on " + domain
 }
 
 // AddUntrustedNetwork adds to the untrusted-networks list.
@@ -1385,7 +1421,7 @@ func (sm *SecurityManager) processBatchFailedAttempts(batch []FailedAttemptReque
 		if autoBlock && attempt.Count >= maxAttempts {
 			toBlacklist = append(toBlacklist, BlacklistRequest{
 				IP:       req.IP,
-				Reason:   fmt.Sprintf("Exceeded max failed registrations (%d)", maxAttempts),
+				Reason:   fmt.Sprintf("Exceeded max failed registrations (%d) for %s%s", maxAttempts, req.UserID, domainSuffix(req.Domain)),
 				FromUser: reportableUser(req.UserID),
 			})
 		}
@@ -1393,7 +1429,7 @@ func (sm *SecurityManager) processBatchFailedAttempts(batch []FailedAttemptReque
 		if _, untrusted := sm.untrustedPatterns[req.Domain]; untrusted && req.Domain != "" {
 			toBlacklist = append(toBlacklist, BlacklistRequest{
 				IP:       req.IP,
-				Reason:   fmt.Sprintf("Failed registration from untrusted domain %q", req.Domain),
+				Reason:   fmt.Sprintf("Failed registration from untrusted domain %q%s", req.Domain, domainSuffix(req.Domain)),
 				FromUser: reportableUser(req.UserID),
 			})
 		}
@@ -1484,7 +1520,7 @@ func (sm *SecurityManager) processBatchWrongStates(batch []WrongStateRequest) {
 		if autoBlock && attempt.Count >= maxStates {
 			toBlacklist = append(toBlacklist, BlacklistRequest{
 				IP:       req.IP,
-				Reason:   fmt.Sprintf("Exceeded max wrong call states (%d)", maxStates),
+				Reason:   fmt.Sprintf("Exceeded max wrong call states (%d) for %s%s", maxStates, req.UserID, domainSuffix(req.Domain)),
 				FromUser: reportableUser(req.UserID),
 			})
 		}

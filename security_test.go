@@ -1852,14 +1852,14 @@ func TestAccountFromDomain(t *testing.T) {
 	t.Parallel()
 
 	for domain, want := range map[string]string{
-		"7361376040.pbx.e4sip.com":    "7361376040",
+		"7361376040.pbx.e4sip.com":   "7361376040",
 		"1155421517.pbx.example.com": "1155421517",
-		"sbcc.pbx.rps-dc.com":         "",
-		"pbx.example.com":        "",
-		"123456789.pbx.e4sip.com":     "",
-		"12345678901.pbx.e4sip.com":   "",
-		"pbx.e4sip.com":               "",
-		"":                            "",
+		"sbcc.pbx.rps-dc.com":        "",
+		"pbx.example.com":            "",
+		"123456789.pbx.e4sip.com":    "",
+		"12345678901.pbx.e4sip.com":  "",
+		"pbx.e4sip.com":              "",
+		"":                           "",
 	} {
 		if got := accountFromDomain(domain); got != want {
 			t.Errorf("accountFromDomain(%q) = %q, want %q", domain, got, want)
